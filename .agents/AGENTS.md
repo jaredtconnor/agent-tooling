@@ -31,6 +31,13 @@ Avoid emojis, filler openers and closers ("Certainly", "I hope this helps"), sal
 - A bug fix usually comes with a regression test in the existing test project that covers that code.
 - Logging stays pared back and load-bearing: what you need to diagnose a failure, not a narration of every step.
 
+## Where files go
+
+- Notes, specs, and write-ups go in the `~/Notes/personal` vault. Vaults hold notes and images only, because they sync to every device.
+- Working files go under `~/Personal/`: a vault project's scripts, data, and outputs in `Projects/<project name>/`, reusable scripts in `Scripts/`, and manuals and papers in `References/`.
+- Database backups go in `~/Data/databases/`, exports and datasets in `~/Data/datasets/`, throwaway experiments in `~/Sandbox/`. Repos live in `~/Code` (`C:\Git` on Windows).
+- Run `home-tidy` to find strays. On a work machine, the Work section at the end of these instructions replaces these paths.
+
 ## Git
 
 - For history, branch, and merge questions, investigate and advise. Don't act in Git or the hosting service unless I ask.
