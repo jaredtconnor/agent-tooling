@@ -1,12 +1,12 @@
 # Grok process (shared)
 
-The steps every grok skill runs. The calling skill (`grok-pr`, `grok-pr-self`, `grok-pr-feedback`) sets `mode` and adds or replaces steps where it says so.
+The steps every grok skill runs. The calling skill (`grok-pr`, `grok-pr-self`, `grok-pr-feedback`) sets `mode` and adds or replaces steps where it says so. Review mode runs every step, because the reader is ramping up on someone else's change. Self and respond modes skip the walkthrough (steps 3 and 5) unless the user asks for it: the author already knows the change, and the page opens on the findings.
 
 ## 0. Setup
 
 - `CORE` is the `grok-pr-core` skill directory, next to the calling skill's directory. The script is `$CORE/scripts/grok_pr.py`; use `python3` where `python` is not on PATH.
-- Keep every artifact in a work directory outside the reviewed repo: `WORK=~/Documents/pr-guides/<repo>-<pr-or-branch>`.
-- Scrutiny: `python $CORE/scripts/grok_pr.py config --repo <repo>` prints the effective preset. It comes from `~/.config/grok-pr/config.json`, then the repo's `.grok-pr.json`: `scrutiny` is `light` (default), `standard` or `strict`, and `minSeverity` or `autoAccept` override the preset. Report only findings at or above `minSeverity`; `autoAccept` severities start accepted in the page.
+- Keep every artifact in a work directory outside the reviewed repo: `WORK=~/Documents/pr-guides/<repo>-<pr-or-branch>`, unless the user's instructions name a folder for PR review guides.
+- Scrutiny: `python $CORE/scripts/grok_pr.py config --repo <repo>` prints the effective preset. It comes from `~/.config/grok-pr/config.json`, then the repo's `.grok-pr.json`: `scrutiny` is `light` (default), `standard` or `strict`, and `minSeverity` or `autoAccept` override the preset. Report only findings at or above `minSeverity`; `autoAccept` severities start accepted in the page. Respond mode ignores the preset: every reviewer comment starts undecided, except `disagree` and `question` items, which start as reply only.
 
 ## 1. Gather context
 
@@ -22,7 +22,7 @@ The steps every grok skill runs. The calling skill (`grok-pr`, `grok-pr-self`, `
 
 Write `intent.statement` (one or two sentences) using the issue first, then the PR body, then commits. Extract testable `intent.criteria`. With no issue and no description, set `source: "inferred"`, add a quality signal, and do not invent requirements.
 
-## 3. Map the diff into steps
+## 3. Map the diff into steps (review mode)
 
 Run `python $CORE/scripts/grok_pr.py hunks "$WORK/pr.diff"` to list hunk IDs (`path#N`).
 
@@ -39,7 +39,7 @@ Title each chapter after the idea ("Share one retry policy across HTTP clients")
 
 Give each criterion a status (met, partial, missing, unclear) and evidence: a chapter, a test name or `path:line`. Changes no criterion explains become `scope` findings.
 
-## 5. Describe the structure
+## 5. Describe the structure (review mode)
 
 List structural changes: added or removed types and public members, signature changes, new dependencies between modules, data-flow, schema and contract changes. Add a Mermaid diagram only when the shape changed (new component, new call path, changed data flow). Prefer the new path as a flowchart with changed nodes marked by `classDef`, or a before/after pair. Keep each diagram under about 15 nodes and quote labels containing punctuation.
 
@@ -89,22 +89,38 @@ Start the server in the background; it runs until stopped:
 python $CORE/scripts/grok_pr.py serve "$WORK"
 ```
 
-It opens the page on `http://127.0.0.1:<port>/` and saves every accept, skip and edit to `$WORK/decisions.json`. Tell the user the URL and wait while they triage. What happens to accepted items is up to the calling skill. Stop the server when the user is done.
+It opens the page on `http://127.0.0.1:<port>/` and saves every decision and note to `$WORK/decisions.json`. Tell the user the URL and wait while they triage. Stop the server when the user is done.
 
-Applying accepted items as fixes (`grok-pr-self`, `grok-pr-feedback`): run `python $CORE/scripts/grok_pr.py fixes "$WORK"` and apply each item in the working tree on the PR branch: minimal change, the repo's conventions, run the tests that cover it. Do not commit or push unless asked. Report each item as fixed (with the test) or declined (with the reason).
+Triage choices per item (`decisions.json` `status`):
 
-Posting (`grok-pr`, `grok-pr-feedback`): the page's post button, or `python $CORE/scripts/grok_pr.py post "$WORK" [--dry-run]`, creates one pending review on GitHub that the user submits there. A user can have only one pending review per PR; if one exists, posting fails until it is submitted or discarded.
+| Status | review | self | respond |
+| --- | --- | --- | --- |
+| `accepted` | post it | fix it | fix it, then reply |
+| `reply` | | | reply only, no code change |
+| `dig` | | explain more before deciding | explain more before deciding |
+| `skipped` | leave out | leave alone | leave alone |
+| `pending` | undecided | undecided | undecided |
+
+In self and respond modes each item can also carry a `note` for the agent ("fix it, but reuse `GuardHelper`", "what breaks if we keep it?").
+
+Handing off (`grok-pr-self`, `grok-pr-feedback`): when the user says go, or pastes the page's "Copy handoff" text, run `python $CORE/scripts/grok_pr.py handoff "$WORK"` (skip it when the paste already holds the handoff). It lists the items to fix, the items to dig into, and the ones to leave alone, with the user's notes. Then:
+
+- Fix: apply each `accepted` item in the working tree on the PR branch with the minimal change, follow the repo's conventions and the user's note, and run the tests that cover it. Do not commit or push unless asked. Report each as fixed (with the test) or declined (with the reason).
+- Dig in: change no code. Read the code and its callers, then write the item's `dive` field in `guide.json`: the impact with a concrete input, and the fix options with their tradeoff, ending in a recommendation. Answer the note when there is one. Re-render so the page shows it under "Deeper look", and summarize in chat. The user decides again in the page.
+- Undecided items: ask before acting on them.
+
+Posting (`grok-pr` only): the page's post button, or `python $CORE/scripts/grok_pr.py post "$WORK" [--dry-run]`, creates one pending review on GitHub that the user submits there. A user can have only one pending review per PR; if one exists, posting fails until it is submitted or discarded. Self and respond guides never post; the server and `post` refuse them.
 
 ## The page
 
-Tabs: Overview (TL;DR, intent and criteria, verdict, review summary comment, salient changes, risks, verification), Guide (one step at a time, narrative beside the diff, findings inline), Structure, Findings (Feedback in `respond`), Canvas (readiness gauge, overridable statuses), Files (a "Findings outside the diff" section with source excerpts, then every diff).
+Tabs: Overview (TL;DR, intent and criteria, verdict, review summary comment, salient changes, risks, verification), Guide (one step at a time, narrative beside the diff, findings inline), Structure, Findings (Feedback in `respond`), Canvas (readiness gauge, overridable statuses), Files (a "Findings outside the diff" section with source excerpts, then every diff). Guide and Structure show only when the guide has chapters or structure. Review mode opens on Overview; self and respond open on Findings, with the verdict and readiness score in a strip above the list.
 
-In Findings: `/` searches; filter by status, severity and category; `j`/`k` move, `y` accept, `n` skip, `e` edit the text, `u` undo, Enter opens the item in Files; the "step N" chip opens the guide step. Findings with a `proposal` show an "Expected shape" block: current against expected when it replaces lines, else the code to add. The copy button on each item copies exactly what would be posted (or, in `self`, handed to the agent), never the title or evidence. "Copy fix list" (`self`, `respond`) copies the accepted items as agent instructions.
+In Findings: `/` searches; filter by status, severity and category; `j`/`k` move; `y` accept (Post, Fix, or Fix + reply), `r` reply only (respond), `d` dig in (self, respond), `n` skip, `u` undo; `e` edits the posted comment (review), the reply and the note (respond), or the note (self); Enter opens the item in Files; the "step N" chip opens the guide step. Items show the impact, the "Deeper look" once the agent has dug in, the fix and its "Expected shape" (current against expected when it replaces lines, else the code to add), the proposed reply in `respond`, and the user's note. The copy button on each item copies the comment as it would post (review), the fix as agent instructions (self), or the reply to paste on the thread (respond), never the title or evidence. "Copy handoff" (self, respond) copies the triage as agent instructions, with the path to `guide.json` when the page was opened from disk. "Copy replies" (respond) copies every reply marked to send, each with its thread link.
 
-Keys elsewhere: `1` to `6` switch tabs; in the Guide `j`/`k` move between steps and `r` marks a step reviewed. Reviewed state and canvas overrides persist in the browser; triage decisions persist in `decisions.json` when served, else in the browser. Highlight.js and Mermaid load from jsDelivr; offline, code renders plain and diagrams show their source.
+Keys elsewhere: number keys switch tabs; in the Guide `j`/`k` move between steps and `r` marks a step reviewed. Reviewed state and canvas overrides persist in the browser; triage decisions and notes persist in `decisions.json` when served, else only in the browser, so a page opened from disk hands off through "Copy handoff". Highlight.js and Mermaid load from jsDelivr; offline, code renders plain and diagrams show their source.
 
 ## Shared stop conditions
 
 - The diff cannot be fetched (no access, unknown PR): stop and name the failing command.
-- Never submit a review, approve, request changes, resolve threads or edit the PR. Posting creates a pending review only, and only from the user's click or an explicit request to post.
+- Never submit a review, approve, request changes, resolve threads or edit the PR. Posting creates a pending review only, only from review mode, and only from the user's click or an explicit request to post.
 - Do not switch branches in a working tree with uncommitted changes; read with `git show` or build in a temporary worktree.

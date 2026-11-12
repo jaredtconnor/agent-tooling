@@ -1,6 +1,6 @@
 # guide.json schema
 
-Only `title`, `tldr` and `chapters` are required. Every other field renders when present. Text fields accept light Markdown: `code`, `**bold**`, `[text](https://…)`, and blank-line paragraphs. Fields marked *posted* become PR comment text; write them per [comment-style.md](comment-style.md).
+Only `title` and `tldr` are required, plus `chapters` in review mode. Every other field renders when present. Text fields accept light Markdown: `code`, `**bold**`, `[text](https://…)`, and blank-line paragraphs. Fields marked *posted* become PR comment text; write them per [comment-style.md](comment-style.md).
 
 ```jsonc
 {
@@ -38,7 +38,7 @@ Only `title`, `tldr` and `chapters` are required. Every other field renders when
   "keyChanges": [{ "text": "Retry logic moves into one shared policy", "chapter": 0 }],
   "risks": ["Search requests now retry on 429; confirm the upstream rate limit tolerates it"],
 
-  "chapters": [
+  "chapters": [                           // required in review mode; self and respond guides may omit it
     {
       "title": "Share one retry policy",  // names the idea, not the file
       "summary": "Why this step exists and what to look at.",
@@ -71,7 +71,7 @@ Only `title`, `tldr` and `chapters` are required. Every other field renders when
       "detail": "`Execute` retries every verb, so a POST that times out after the server committed → duplicate charge.",  // posted
       "suggestion": "Suggest skipping the policy for non-idempotent requests.",  // posted
       "evidence": "Read all three call sites; BillingClient.Charge is a POST.",  // page only, never posted
-      "confidence": "verified",           // verified | inferred
+      "dive": "Written after the user marks the item dig in: impact with a concrete input, fix options, recommendation.",  // page only
       "proposal": {                       // optional: expected shape of the fix
         "code": "if (!request.IsIdempotent)\n    return await send(request);\nreturn await _policy.Execute(() => send(request));",
         "replaces": [168, 174],           // optional: head lines it rewrites; the page shows current vs expected
@@ -95,7 +95,7 @@ Only `title`, `tldr` and `chapters` are required. Every other field renders when
 
 ## `respond` mode items
 
-Each item in `findings` is one piece of feedback. On top of the fields above (`detail`, `suggestion` and `proposal` describe impact, reasoning and the fix; they are not posted):
+Each item in `findings` is one piece of feedback. On top of the fields above (`detail` is the impact and reasoning; `suggestion` and `proposal` are the fix; none of them are posted):
 
 ```jsonc
 {
@@ -104,13 +104,13 @@ Each item in `findings` is one piece of feedback. On top of the fields above (`d
   "url": "https://github.com/…#discussion_r123",
   "quote": "The reviewer's comment, verbatim.",
   "assessment": "agree",            // required: agree | partly | disagree | question
-  "reply": "Kept the stored value when `os` is omitted on update; covered by `Put_OmittedOs_KeepsStoredValue`."  // required; posted
+  "reply": "Fixed in `a1b2c3d`, keeping the stored value when `os` is omitted on update. Covered by `Put_OmittedOs_KeepsStoredValue`."  // required; the user pastes it on the thread
 }
 ```
 
 ## Rules the renderer enforces
 
-- Unknown hunk IDs or file paths in `chapters[].hunks`, unknown `severity`, `category` or `mode`, invalid canvas statuses, a `proposal` without `code` or with a malformed `replaces`, and in `respond` mode an item without `reply` or a valid `assessment` are errors (exit 2).
+- Unknown hunk IDs or file paths in `chapters[].hunks`, missing `chapters` in review mode, unknown `severity`, `category` or `mode`, invalid canvas statuses, a `proposal` without `code` or with a malformed `replaces`, and in `respond` mode an item without `reply` or a valid `assessment` are errors (exit 2).
 - `proposal.replaces` shows the current lines from `--repo`/`--ref`, else from the diff when the whole range is inside hunks; otherwise the page shows only the expected code, with a warning.
-- Hunks no chapter references go into an auto "Other changes" chapter, with a warning.
+- When a guide has chapters, hunks no chapter references go into an auto "Other changes" chapter, with a warning. A guide without chapters shows every hunk in Files only.
 - A finding appears inline in the diff only when its `line` falls inside a hunk on its `side`. Other findings, including those whose `path` is not in the diff, render in the Files tab under "Findings outside the diff", with source lines from `render --repo … --ref …` when given.

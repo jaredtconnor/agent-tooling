@@ -101,7 +101,7 @@ table.diff { width:100%; border-collapse:collapse; font:12px/1.6 var(--mono); ta
 .finding { margin:10px 12px; border:1px solid var(--border); border-left:3px solid var(--yellow); background:var(--bg); border-radius:8px; padding:12px 16px; font:13.5px/1.6 var(--sans); box-shadow:0 1px 2px rgba(0,0,0,.12) }
 .finding .hd { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:6px }
 .finding .ttl { font-size:14.5px; font-weight:600 }
-.finding .body, .finding .sg, .finding .reply, .finding .quote, .finding .proposal, .finding .editor { max-width:120ch }
+.finding .body, .finding .sg, .finding .reply, .finding .quote, .finding .proposal, .finding .editor, .finding .dive, .finding .note { max-width:120ch }
 .finding .sg, .finding .reply { margin-top:10px; padding:8px 12px; border-radius:6px; background:var(--panel2); border-left:2px solid var(--accent) }
 .finding .reply { border-left-color:var(--green) }
 .lbl2 { display:block; font-size:11px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); font-weight:600; margin-bottom:2px }
@@ -132,6 +132,11 @@ table.diff { width:100%; border-collapse:collapse; font:12px/1.6 var(--mono); ta
 .findings .finding.sel { outline:2px solid var(--accent); outline-offset:2px }
 .findings .finding.st-accepted { background:linear-gradient(90deg, rgba(76,183,130,.08), transparent 45%), var(--panel) }
 .findings .finding.st-skipped { opacity:.5 } .findings .finding.st-skipped:hover, .findings .finding.st-skipped.sel { opacity:.85 }
+.findings .finding.st-dig { background:linear-gradient(90deg, rgba(78,167,252,.08), transparent 45%), var(--panel) }
+.findings .finding.st-reply { background:linear-gradient(90deg, rgba(124,132,240,.08), transparent 45%), var(--panel) }
+.finding .dive, .finding .note { margin-top:10px; padding:8px 12px; border-radius:6px; background:var(--panel2); border-left:2px solid var(--blue) }
+.finding .note { border-left-color:var(--yellow) }
+.vstrip { display:flex; gap:8px; align-items:baseline; flex-wrap:wrap; margin:0 0 14px }
 .findings .finding.st-posted { opacity:.7 }
 .finding > .loc { margin:-2px 0 6px }
 .triage { display:flex; gap:6px; align-items:center; margin-top:12px; padding-top:10px; border-top:1px solid var(--border) }
@@ -139,8 +144,10 @@ table.diff { width:100%; border-collapse:collapse; font:12px/1.6 var(--mono); ta
 .tb:hover { color:var(--fg); border-color:var(--muted) }
 .tb.acc.on { background:var(--add-n); color:var(--green); border-color:var(--green) }
 .tb.skp.on { background:var(--del-n); color:var(--red); border-color:var(--red) }
+.tb.dig.on { background:rgba(78,167,252,.18); color:var(--blue); border-color:var(--blue) }
+.tb.rep.on { background:rgba(124,132,240,.18); color:var(--accent); border-color:var(--accent) }
 .editor { margin-top:10px } .editor textarea { width:100%; min-height:150px; background:var(--bg); color:var(--fg); border:1px solid var(--accent); border-radius:6px; padding:8px 10px; font:12.5px/1.5 var(--mono); resize:vertical }
-.editor .row { margin-top:6px }
+.editor .row { margin-top:6px } .editor .lbl2 { margin-top:8px } .editor textarea.note { min-height:70px }
 .btn.primary { background:var(--accent); border-color:var(--accent); color:#fff } .btn.primary:disabled { background:var(--panel2); border-color:var(--border); color:var(--muted) }
 #toast { font-size:12.5px; color:var(--muted); align-self:center; max-width:460px } #toast.err { color:var(--red) }
 .loc { font-family:var(--mono); font-size:12px; color:var(--muted) }
@@ -282,21 +289,26 @@ function findingCard(f, inList) {
   const step = inList && f.chapter != null ? el("a", { class: "chip", href: "#guide/" + (f.chapter + 1), title: "Open in the guide",
     onclick: e => { e.preventDefault(); e.stopPropagation(); jumpFinding(f, "guide"); } }, "step " + (f.chapter + 1)) : null;
   const copyLabel = { review: "Copy comment", self: "Copy fix", respond: "Copy reply" }[MODE];
+  const copyTitle = { review: "Copy the comment as it would be posted", self: "Copy the fix as agent instructions", respond: "Copy the reply to paste on the thread" }[MODE];
   const who = "@" + (f.author || "reviewer");
+  const note = ((DEC[f.id] || {}).note || "").trim();
   return el("div", { class: "finding sev-" + f.severity + (inList ? " st-" + statusOf(f) : ""), "data-fid": f.id },
     el("div", { class: "hd" }, pill(f.severity), f.assessment ? pill(f.assessment) : null, el("span", { class: "chip" }, f.category),
       f.confidence === "inferred" ? el("span", { class: "chip", title: "Not verified by running code or reading every caller" }, "inferred") : null,
       el("strong", { class: "ttl" }, f.title),
       el("span", { class: "hd-r" }, step,
-        el("button", { class: "btn copy", title: "Copy the text that would be " + (MODE === "self" ? "handed to the agent" : "posted"),
+        el("button", { class: "btn copy", title: copyTitle,
           onclick: e => { e.stopPropagation(); copyText(MODE === "self" ? fixText(f) : bodyFor(f), e.currentTarget, copyLabel); } }, copyLabel))),
     inList && f.path ? el("div", { class: "loc" }, f.path + (f.line ? ":" + f.line : ""), f.inDiff ? "" : "  ·  outside the diff") : null,
     f.quote ? el("blockquote", { class: "quote" },
       el("div", { class: "qa" }, f.url ? el("a", { href: f.url, target: "_blank", onclick: e => e.stopPropagation() }, who) : who), mdEl(f.quote)) : null,
-    f.detail ? mdEl(f.detail, "body") : null,
+    f.detail ? (MODE === "review" ? mdEl(f.detail, "body")
+      : el("div", { class: "body" }, el("span", { class: "lbl2" }, "Impact"), mdEl(f.detail))) : null,
+    f.dive ? el("div", { class: "dive" }, el("span", { class: "lbl2" }, "Deeper look"), mdEl(f.dive)) : null,
     f.suggestion ? el("div", { class: "sg" }, el("span", { class: "lbl2" }, MODE === "review" ? "Suggestion" : "Fix"), mdEl(f.suggestion)) : null,
     proposalBlock(f),
     MODE === "respond" && f.reply ? el("div", { class: "reply" }, el("span", { class: "lbl2" }, "Proposed reply"), mdEl(bodyFor(f))) : null,
+    note ? el("div", { class: "note" }, el("span", { class: "lbl2" }, "Your note for the agent"), mdEl(note)) : null,
     f.evidence ? el("details", { class: "ev", onclick: e => e.stopPropagation() }, el("summary", {}, "Evidence"), mdEl(f.evidence)) : null,
     inList ? triageBar(f) : null);
 }
@@ -440,10 +452,12 @@ function canvasScore() {
 }
 
 // ---------- views ----------
+// Self-review and feedback guides may skip the narrated walkthrough; hide tabs they leave empty.
+const hasStructure = G.structure && ((G.structure.changes || []).length || (G.structure.diagrams || []).length);
 const TABS = [
-  ["overview", "Overview"], ["guide", "Guide", () => CH.length], ["structure", "Structure"],
+  ["overview", "Overview"], CH.length ? ["guide", "Guide", () => CH.length] : null, G.mode === "review" || hasStructure ? ["structure", "Structure"] : null,
   ["findings", G.mode === "respond" ? "Feedback" : "Findings", () => FINDINGS.length], ["canvas", "Canvas", () => canvasScore().pct + "%"], ["files", "Files", () => FILES.length],
-];
+].filter(Boolean);
 let tab = "overview";
 const rendered = {};
 
@@ -482,10 +496,10 @@ function overview() {
         onclick: Number.isInteger(k.chapter) ? () => go("guide", k.chapter) : null },
         el("span", { class: "lbl grow", html: md(k.text) }),
         Number.isInteger(k.chapter) && CH[k.chapter] ? el("span", { class: "chip" }, "step " + (k.chapter + 1)) : null)))) : null,
-    el("div", { class: "card" }, el("h3", {}, "Steps"),
+    CH.length ? el("div", { class: "card" }, el("h3", {}, "Steps"),
       el("ul", { class: "list" }, CH.map((c, i) => el("li", { class: "click row", onclick: () => go("guide", i) },
         el("span", { class: "meta" }, pad(i + 1)), el("span", { class: "lbl grow" }, c.title),
-        el("span", { class: "small" }, delta(...chapterDelta(c))))))));
+        el("span", { class: "small" }, delta(...chapterDelta(c))))))) : null);
   const right = el("div", { class: "stack" },
     el("div", { class: "card" }, el("h3", {}, "Verdict"),
       el("div", { class: "verdict-head" }, pill(v.recommendation), v.intentMet ? pill(v.intentMet, "intent met: " + v.intentMet) : null,
@@ -493,7 +507,7 @@ function overview() {
       v.rationale ? mdEl(v.rationale) : el("p", { class: "muted" }, "No verdict recorded."),
       v.qualitySignals && v.qualitySignals.length ? el("ul", { class: "small", style: "margin:10px 0 0;padding-left:18px" }, v.qualitySignals.map(s => el("li", { html: md(s) }))) : null),
     el("div", { class: "card stats" },
-      ...[["Files", FILES.length], ["Steps", CH.length], ["Blockers", sevCount("blocker")], ["Majors", sevCount("major")]]
+      ...[["Files", FILES.length], CH.length ? ["Steps", CH.length] : ["Findings", FINDINGS.length], ["Blockers", sevCount("blocker")], ["Majors", sevCount("major")]]
         .map(([l, n]) => el("div", { class: n && (l === "Blockers" || l === "Majors") ? (l === "Blockers" ? "c-bad" : "c-orange") : "" }, el("b", {}, n), el("span", { class: "small muted" }, l)))),
     G.reviewBody ? el("div", { class: "card" }, el("div", { class: "row" }, el("h3", { class: "grow" }, "Review summary comment"),
       el("button", { class: "btn copy", onclick: e => copyText(G.reviewBody.trim() + "\n", e.currentTarget, "Copy") }, "Copy")),
@@ -504,8 +518,8 @@ function overview() {
         el("div", { class: "row" }, pill(x.result === "pass" ? "pass" : x.result === "fail" ? "fail" : "not-run", x.result || "not-run"), el("code", { class: "grow" }, x.command)),
         x.note ? mdEl(x.note, "small muted") : null)))) : null);
   return [titleBlock(), el("div", { class: "cols" }, left, right),
-    el("footer", {}, "Generated " + DATA.generated + " · keys: ", el("kbd", {}, "1"), "–", el("kbd", {}, "6"), " tabs, ",
-      el("kbd", {}, "j"), "/", el("kbd", {}, "k"), " next/prev step, ", el("kbd", {}, "r"), " mark step reviewed")];
+    el("footer", {}, "Generated " + DATA.generated + " · keys: ", el("kbd", {}, "1"), "–", el("kbd", {}, String(TABS.length)), " tabs",
+      CH.length ? [", ", el("kbd", {}, "j"), "/", el("kbd", {}, "k"), " next/prev step, ", el("kbd", {}, "r"), " mark step reviewed"] : null)];
 }
 
 function chapterDelta(c) {
@@ -576,7 +590,7 @@ async function drawMermaid(holder, src) {
   }
 }
 
-// ---------- triage: accept / skip / edit, then post (review, respond) or hand to the agent (self, respond) ----------
+// ---------- triage: decide per item, then post (review) or hand to the agent (self, respond) ----------
 const MODE = G.mode || "review";
 const CFG = DATA.config || { scrutiny: "light", minSeverity: "major", autoAccept: ["blocker", "major"] };
 const TOKEN = (document.querySelector('meta[name="grok-token"]') || {}).content || null;  // set only when served
@@ -584,25 +598,33 @@ const SUMMARY = G.reviewBody ? { id: "summary", severity: "major", category: "su
 const ITEMS = [...(SUMMARY ? [SUMMARY] : []), ...FINDINGS];
 let DEC = store.get("decisions", {}), POSTED = [], editing = null;
 const postedIds = () => new Set(POSTED.flatMap(p => p.ids));
+// Triage choices per mode: [status, button label, key, button class].
+const CHOICES = {
+  review: [["accepted", "✓ Post", "y", "acc"], ["skipped", "✕ Skip", "n", "skp"]],
+  self: [["accepted", "✓ Fix", "y", "acc"], ["dig", "? Dig in", "d", "dig"], ["skipped", "✕ Skip", "n", "skp"]],
+  respond: [["accepted", "✓ Fix + reply", "y", "acc"], ["reply", "↩ Reply only", "r", "rep"], ["dig", "? Dig in", "d", "dig"], ["skipped", "✕ Skip", "n", "skp"]],
+}[MODE];
+const STATUS_LABEL = { all: "all", pending: "undecided", accepted: MODE === "review" ? "accepted" : "fix", reply: "reply only", dig: "dig in", skipped: "skipped", posted: "posted" };
 // Mirrors default_status() in grok_pr.py.
 function defaultStatus(it) {
-  if (it.id === "summary" || CFG.autoAccept.includes(it.severity)) return "accepted";
+  if (it.id === "summary") return "accepted";
+  if (MODE === "respond") return ["disagree", "question"].includes(it.assessment) ? "reply" : "pending";
+  if (CFG.autoAccept.includes(it.severity)) return "accepted";
   return SEV.indexOf(it.severity) > SEV.indexOf(CFG.minSeverity) ? "skipped" : "pending";
 }
 const statusOf = it => postedIds().has(it.id) ? "posted" : ((DEC[it.id] || {}).status || defaultStatus(it));
-// The text that gets posted: an edit wins, else the generated comment (review, self) or the proposed reply (respond).
-function bodyFor(it) {
-  const d = DEC[it.id];
-  if (d && d.edited) return d.body;
+// The generated text that gets posted (review) or pasted on the thread (respond).
+function generatedBody(it) {
   if (it.id === "summary") return G.reviewBody.trim() + "\n";
   return MODE === "respond" ? it.reply.trim() + "\n" : commentMarkdown(it);
 }
+// An edit wins over the generated text. Mirrors posted_text() in grok_pr.py.
+const bodyFor = it => { const d = DEC[it.id]; return d && d.edited ? d.body : generatedBody(it); };
 // What the agent should change. Mirrors fix_text() in grok_pr.py.
 function fixText(it) {
-  if (MODE !== "respond" || it.id === "summary") return bodyFor(it);
-  const p = it.proposal;
-  return [it.quote ? it.quote.trim().split("\n").map(s => "> " + s).join("\n") : "", (it.detail || "").trim(), (it.suggestion || "").trim(),
-    p ? "```" + fenceLang(it) + "\n" + p.code.replace(/\n+$/, "") + "\n```" : "", p && p.note ? p.note.trim() : ""].filter(Boolean).join("\n\n") + "\n";
+  if (it.id === "summary") return G.reviewBody.trim() + "\n";
+  const quote = MODE === "respond" && it.quote ? it.quote.trim().split("\n").map(s => "> " + s).join("\n") + "\n\n" : "";
+  return quote + commentMarkdown(it);
 }
 async function api(method, path, body) {
   const r = await fetch(path, { method, headers: { "X-Grok-Token": TOKEN, "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
@@ -610,12 +632,14 @@ async function api(method, path, body) {
   if (!r.ok) throw new Error(j.error || r.status + " " + r.statusText);
   return j;
 }
-// Every item gets an explicit status, and accepted ones a body snapshot, so decisions.json alone drives post/fixes.
+// Every item gets an explicit status so decisions.json alone drives post and handoff. Review mode also
+// snapshots each accepted comment, so what posts is what the page showed; respond replies stay live so
+// drafts the agent updates after a fix win unless the user edited them.
 function saveDecisions() {
   for (const it of ITEMS) {
     const d = DEC[it.id] = DEC[it.id] || {};
     if (!d.status) d.status = defaultStatus(it);
-    if (d.status === "accepted" && !d.edited) d.body = bodyFor(it);
+    if (MODE === "review" && d.status === "accepted" && !d.edited) d.body = bodyFor(it);
   }
   store.set("decisions", DEC);
   return TOKEN ? api("PUT", "/api/decisions", { decisions: DEC }).catch(e => toast("Could not save decisions: " + e.message, true)) : Promise.resolve();
@@ -633,29 +657,40 @@ function toast(msg, err, href) {
   t.replaceChildren(msg, href ? el("a", { href, target: "_blank" }, "  Open on GitHub →") : "");
 }
 function triageBar(it) {
-  const s = statusOf(it);
-  if (s === "posted") return el("div", { class: "triage" }, pill("verified", MODE === "respond" ? "reply posted" : "posted"), el("span", { class: "small muted" }, "in a pending review"));
-  const verb = { review: "Post", self: "Fix", respond: "Fix + reply" }[MODE];
+  const s = statusOf(it), d = DEC[it.id] || {};
+  if (s === "posted") return el("div", { class: "triage" }, pill("verified", "posted"), el("span", { class: "small muted" }, "in a pending review"));
+  const editTitle = { review: "Edit the comment", self: "Add a note for the agent", respond: "Edit the reply or add a note for the agent" }[MODE];
   return el("div", { class: "triage", onclick: e => e.stopPropagation() },
-    el("button", { class: "tb acc" + (s === "accepted" ? " on" : ""), title: "Accept (y)", onclick: () => setStatus(it, "accepted") }, "✓ " + verb),
-    el("button", { class: "tb skp" + (s === "skipped" ? " on" : ""), title: "Skip (n)", onclick: () => setStatus(it, "skipped") }, "✕ Skip"),
-    el("button", { class: "tb", title: "Edit the text (e)", onclick: () => { editing = it.id; drawFindingList(); } }, "✎ Edit"),
+    CHOICES.map(([st, label, key, cls]) => el("button", { class: "tb " + cls + (s === st ? " on" : ""), title: `${label.slice(2)} (${key})`, onclick: () => setStatus(it, st) }, label)),
+    el("button", { class: "tb", title: editTitle + " (e)", onclick: () => { editing = it.id; drawFindingList(); } }, MODE === "self" ? "✎ Note" : "✎ Edit"),
     s === "pending" ? el("span", { class: "chip" }, "undecided") : null,
-    (DEC[it.id] || {}).edited ? el("span", { class: "chip" }, "edited") : null,
+    d.edited ? el("span", { class: "chip" }, "edited") : null,
     el("span", { class: "grow" }),
-    el("span", { class: "small muted" }, el("kbd", {}, "y"), " ", el("kbd", {}, "n"), " ", el("kbd", {}, "e"), " ", el("kbd", {}, "u"), " undo"));
+    el("span", { class: "small muted" }, CHOICES.map(c => [el("kbd", {}, c[2]), " "]), el("kbd", {}, "e"), " ", el("kbd", {}, "u"), " undo"));
 }
+// Review edits the comment; respond edits the reply and a note; self has nothing posted, so only a note.
 function editorFor(it) {
-  const ta = el("textarea", { spellcheck: "true" });
-  ta.value = bodyFor(it);
-  const close = () => { editing = null; drawFindingList(); };
-  const save = () => { DEC[it.id] = { status: "accepted", edited: true, body: ta.value }; saveDecisions(); editing = null; render("findings"); header(); };
-  ta.addEventListener("keydown", e => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) save(); else if (e.key === "Escape") close(); });
-  setTimeout(() => ta.focus(), 0);
   const d = DEC[it.id] || {};
-  return el("div", { class: "editor", onclick: e => e.stopPropagation() }, ta,
+  const text = MODE === "self" ? null : el("textarea", { spellcheck: "true" });
+  if (text) text.value = bodyFor(it);
+  const note = MODE === "review" ? null : el("textarea", { spellcheck: "true", class: "note", placeholder: "A constraint for the fix, or what to dig into" });
+  if (note) note.value = d.note || "";
+  const close = () => { editing = null; drawFindingList(); };
+  const save = () => {
+    const n = { ...DEC[it.id] };
+    if (MODE === "review") Object.assign(n, { status: "accepted", edited: true, body: text.value });
+    else if (text && text.value.trim() !== generatedBody(it).trim()) Object.assign(n, { edited: true, body: text.value });
+    else if (text) { delete n.edited; delete n.body; }
+    if (note) { if (note.value.trim()) n.note = note.value.trim(); else delete n.note; }
+    DEC[it.id] = n; saveDecisions(); editing = null; render("findings"); header();
+  };
+  for (const ta of [text, note]) if (ta) ta.addEventListener("keydown", e => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) save(); else if (e.key === "Escape") close(); });
+  setTimeout(() => (text || note).focus(), 0);
+  return el("div", { class: "editor", onclick: e => e.stopPropagation() },
+    MODE === "respond" ? el("span", { class: "lbl2" }, "Reply") : null, text,
+    note ? el("span", { class: "lbl2" }, "Note for the agent") : null, note,
     el("div", { class: "row" },
-      el("button", { class: "btn primary", onclick: save }, "Save and accept"), el("button", { class: "btn", onclick: close }, "Cancel"),
+      el("button", { class: "btn primary", onclick: save }, MODE === "review" ? "Save and accept" : "Save"), el("button", { class: "btn", onclick: close }, "Cancel"),
       d.edited ? el("button", { class: "btn", onclick: () => { delete d.edited; delete d.body; saveDecisions(); close(); } }, "Reset to generated") : null,
       el("span", { class: "grow" }), el("span", { class: "small muted" }, "Ctrl+Enter saves · Esc cancels")));
 }
@@ -663,7 +698,9 @@ function summaryCard() {
   return el("div", { class: "finding sev-major st-" + statusOf(SUMMARY), "data-fid": "summary" },
     el("div", { class: "hd" }, el("span", { class: "chip" }, "summary"), el("strong", { class: "ttl" }, SUMMARY.title),
       el("span", { class: "hd-r" }, el("button", { class: "btn copy", onclick: e => { e.stopPropagation(); copyText(bodyFor(SUMMARY), e.currentTarget, "Copy"); } }, "Copy"))),
-    mdEl(bodyFor(SUMMARY), "body"), triageBar(SUMMARY));
+    mdEl(bodyFor(SUMMARY), "body"),
+    (DEC.summary || {}).note ? el("div", { class: "note" }, el("span", { class: "lbl2" }, "Your note for the agent"), mdEl(DEC.summary.note)) : null,
+    triageBar(SUMMARY));
 }
 
 let fSev = new Set(), fCat = new Set(), fStatus = "all", fQuery = "", fSel = -1, SHOWN = [];
@@ -672,7 +709,7 @@ function matches(it) {
   if (it.id === "summary") { if (fSev.size || fCat.size) return false; }
   else if ((fSev.size && !fSev.has(it.severity)) || (fCat.size && !fCat.has(it.category))) return false;
   if (!fQuery.trim()) return true;
-  const hay = [it.title, it.detail, it.suggestion, it.path, it.category, it.quote, it.reply, it.author, it.evidence,
+  const hay = [it.title, it.detail, it.suggestion, it.path, it.category, it.quote, it.reply, it.author, it.evidence, it.dive,
     it.id === "summary" ? G.reviewBody : ""].join(" ").toLowerCase();
   return fQuery.toLowerCase().split(/\s+/).filter(Boolean).every(w => hay.includes(w));
 }
@@ -695,11 +732,17 @@ function findingsView() {
   search.addEventListener("input", () => { fQuery = search.value; fSel = -1; drawFindingList(); });
   search.addEventListener("keydown", e => { if (e.key === "Escape" || e.key === "Enter") search.blur(); });
   const count = s => ITEMS.filter(it => statusOf(it) === s).length;
-  const statuses = ["all", "pending", "accepted", "skipped", ...(POSTED.length ? ["posted"] : [])];
-  return [
+  const statuses = ["all", "pending", ...CHOICES.map(c => c[0]), ...(POSTED.length ? ["posted"] : [])];
+  // Self-review and feedback open here, so carry the grade from the Overview.
+  const v = G.verdict || {};
+  const strip = MODE !== "review" && (v.recommendation || G.canvas) ? el("div", { class: "vstrip" },
+    pill(v.recommendation), v.intentMet ? pill(v.intentMet, "intent met: " + v.intentMet) : null, v.prQuality ? pill(v.prQuality, "PR quality: " + v.prQuality) : null,
+    el("a", { class: "chip", href: "#canvas", onclick: e => { e.preventDefault(); go("canvas"); } }, "readiness " + canvasScore().pct + "%"),
+    v.rationale ? el("span", { class: "small muted grow", html: mdInline(v.rationale) }) : null) : null;
+  return [strip,
     el("div", { class: "filters" }, search,
       el("div", { class: "seg fs" }, statuses.map(s => el("button", { class: fStatus === s ? "on" : "", onclick: () => { fStatus = s; fSel = -1; render("findings"); } },
-        s, s === "all" ? null : el("span", { class: "n" }, " " + count(s))))),
+        STATUS_LABEL[s], s === "all" ? null : el("span", { class: "n" }, " " + count(s))))),
       el("span", { class: "sep" }),
       SEV.map(s => el("button", { class: "btn" + (fSev.has(s) ? " on" : ""), onclick: () => toggle(fSev, s) }, s, " ", el("span", { class: "muted" }, FINDINGS.filter(f => f.severity === s).length))),
       el("span", { class: "sep" }),
@@ -724,29 +767,77 @@ function findingKeys(e) {
   if (["j", "k", "ArrowDown", "ArrowUp"].includes(e.key)) { e.preventDefault(); selectFinding(fSel + (e.key === "j" || e.key === "ArrowDown" ? 1 : -1)); return; }
   const it = SHOWN[fSel];
   if (!it) return;
-  if (e.key === "y") decide(it, "accepted");
-  else if (e.key === "n") decide(it, "skipped");
+  const choice = CHOICES.find(c => c[2] === e.key);
+  if (choice) decide(it, choice[0]);
   else if (e.key === "u") setStatus(it, "pending");
   else if (e.key === "e") { e.preventDefault(); editing = it.id; drawFindingList(); }
   else if ((e.key === "Enter" || e.key === "o") && it.id !== "summary") jumpFinding(it);
 }
-function fixListMarkdown() {
-  const items = ITEMS.filter(it => statusOf(it) === "accepted");
-  const lines = [`# Fixes for ${G.title}`, "", "Fix each item in the working tree following the repo's AGENTS.md and coding standards. " +
-    "Keep each change minimal, run the tests that cover it, and report fixed or declined with the reason.", ""];
-  items.forEach((it, i) => lines.push(`## ${i + 1}. [${it.id}] ${it.title}` + (it.path ? ` \`${it.path}${it.line ? ":" + it.line : ""}\`` : ""), "", fixText(it).trim(), ""));
+// Mirrors HANDOFF in grok_pr.py.
+const HANDOFF = [
+  ["accepted", "Fix", "Fix each item in the working tree following the repo's AGENTS.md and coding standards: " +
+    "minimal change, run the tests that cover it, report fixed or declined with the reason." +
+    (MODE === "respond" ? " Then update each item's `reply` in guide.json to match what changed (behavior, test names) and re-render." : "")],
+  ["dig", "Dig in", "Do not change code for these. Read the code and its callers, then explain the impact with a " +
+    "concrete input and the fix options with their tradeoff. Write that to the item's `dive` field in guide.json, " +
+    "re-render, and summarize it in chat."],
+  ["reply", "Reply only", "No code change; the drafted reply stands."],
+  ["skipped", "Skipped", "Leave these alone."],
+  ["pending", "Undecided", "Ask the user before acting on these."],
+];
+const itemRef = it => `[${it.id}] ${it.title}` + (it.path && it.line ? ` \`${it.path}:${it.line}\`` : "");
+// Opened from disk, the page knows where guide.json is; served, the agent already does.
+function guidePath() {
+  if (location.protocol !== "file:") return null;
+  return decodeURIComponent(location.pathname).replace(/^\/([A-Za-z]:)/, "$1").replace(/[^/]*$/, "guide.json");
+}
+function handoffMarkdown() {
+  const lines = [`# Handoff: ${G.title}`, ""];
+  if (guidePath()) lines.push("Guide: " + guidePath(), "");
+  for (const [status, heading, how] of HANDOFF) {
+    const group = ITEMS.filter(it => statusOf(it) === status);
+    if (!group.length) continue;
+    lines.push(`## ${heading} (${group.length})`, "", how, "");
+    group.forEach((it, i) => {
+      const note = ((DEC[it.id] || {}).note || "").trim();
+      if (status !== "accepted" && status !== "dig") { lines.push(`- ${itemRef(it)}` + (note ? ` (note: ${note})` : "")); return; }
+      const sev = it.id === "summary" ? "root cause" : `${it.severity} · ${it.category}`;
+      lines.push(`### ${i + 1}. ${itemRef(it)} (${sev})`, "", fixText(it).trim(), "");
+      if (MODE === "respond" && status === "accepted" && it.id !== "summary") lines.push("Reply draft:", "", bodyFor(it).trim(), "");
+      if (note) lines.push("Note from the user: " + note, "");
+    });
+    if (status !== "accepted" && status !== "dig") lines.push("");
+  }
+  return lines.join("\n").trim() + "\n";
+}
+// Mirrors cmd_replies() in grok_pr.py: each reply with its thread, for pasting after the fixes are pushed.
+function repliesMarkdown() {
+  const lines = [`# Replies for ${G.title}`, ""];
+  for (const f of FINDINGS.filter(f => ["accepted", "reply"].includes(statusOf(f)))) {
+    const where = ["@" + (f.author || "reviewer"), f.path && f.line ? `\`${f.path}:${f.line}\`` : "", f.url || ""].filter(Boolean).join(" · ");
+    const quote = f.quote ? f.quote.trim().split("\n").slice(0, 3).map(s => "> " + s).join("\n") : "";
+    lines.push([`## [${f.id}] ${f.title}\n${where}`, quote, bodyFor(f).trim()].filter(Boolean).join("\n\n"), "");
+  }
   return lines.join("\n");
 }
 function updateActions() {
-  const n = ITEMS.filter(it => statusOf(it) === "accepted").length;
+  const count = s => ITEMS.filter(it => statusOf(it) === s).length;
   const fix = document.getElementById("fix"), act = document.getElementById("act");
+  const nFix = count("accepted"), nDig = count("dig"), nReply = nFix + count("reply");
   fix.hidden = MODE === "review";
-  fix.textContent = `Copy fix list (${n})`;
-  fix.disabled = !n;
-  fix.title = "Copies the accepted items as instructions for the agent." + (TOKEN ? " They are also saved to decisions.json, so you can tell the agent: fix the accepted findings." : "");
+  fix.textContent = `Copy handoff (${nFix} fix · ${nDig} dig in)`;
+  fix.disabled = !nFix && !nDig;
+  fix.title = "Copies the fix and dig-in items, and what to leave alone, as instructions for the agent." +
+    (TOKEN ? " Decisions are also saved to decisions.json, so you can just tell the agent to go." : " Opened from disk, decisions live only in this browser: paste this to the agent.");
   act.hidden = MODE === "self";
-  act.textContent = `${MODE === "respond" ? "Post replies" : "Post review"} (${n})`;
-  act.disabled = !n || !TOKEN;
+  if (MODE === "respond") {
+    act.textContent = `Copy replies (${nReply})`;
+    act.disabled = !nReply;
+    act.title = "Copies each reply with its thread link, to paste on GitHub after you push the fixes.";
+    return;
+  }
+  act.textContent = `Post review (${nFix})`;
+  act.disabled = !nFix || !TOKEN;
   act.title = TOKEN ? "Creates a pending review on GitHub; nothing is visible to others until you submit it there."
     : "Run `python grok_pr.py serve <workdir>` and open the served page to post from here.";
 }
@@ -836,7 +927,7 @@ function go(id, chapter) {
 }
 function route() {
   const [id, n] = location.hash.slice(1).split("/");
-  go(VIEWS[id] ? id : "overview", n ? parseInt(n, 10) - 1 : undefined);
+  go(TABS.some(t => t[0] === id) ? id : MODE === "review" ? "overview" : "findings", n ? parseInt(n, 10) - 1 : undefined);
 }
 
 function reviewNotes() {
@@ -880,11 +971,11 @@ document.getElementById("mode").addEventListener("click", () => {
   header();
 });
 document.getElementById("copy").addEventListener("click", copyNotes);
-document.getElementById("fix").addEventListener("click", e => copyText(fixListMarkdown(), e.currentTarget, e.currentTarget.textContent));
+document.getElementById("fix").addEventListener("click", e => copyText(handoffMarkdown(), e.currentTarget, e.currentTarget.textContent));
 document.getElementById("act").addEventListener("click", async e => {
+  if (MODE === "respond") return copyText(repliesMarkdown(), e.currentTarget, e.currentTarget.textContent);
   const n = ITEMS.filter(it => statusOf(it) === "accepted").length;
-  const what = MODE === "respond" ? `${n} replies` : `${n} comments`;
-  if (!confirm(`Create a pending review on GitHub with ${what}?\n\nNothing is visible to others until you submit it on GitHub.`)) return;
+  if (!confirm(`Create a pending review on GitHub with ${n} comments?\n\nNothing is visible to others until you submit it on GitHub.`)) return;
   e.currentTarget.disabled = true;
   toast("Posting…");
   try {

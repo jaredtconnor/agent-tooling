@@ -6,7 +6,8 @@ Usage:
   python grok_pr.py render <guide.json> <pr.diff> [--repo DIR --ref REF] [--out index.html] [--no-open]
   python grok_pr.py serve <workdir> [--port N] [--no-open]
   python grok_pr.py post <workdir> [--dry-run]
-  python grok_pr.py fixes <workdir>
+  python grok_pr.py handoff <workdir>
+  python grok_pr.py replies <workdir>
   python grok_pr.py config [--repo DIR]
   python grok_pr.py threads <pr-url> [--all]
 
@@ -14,11 +15,12 @@ Usage:
 `render` validates the guide against the diff, writes the page next to the
 guide (or to --out) and opens it in the default browser. With --repo, findings
 whose line is outside the diff get the surrounding source from `git show REF:path`.
-`serve` serves the rendered page on localhost and saves accept/skip/edit
-decisions to <workdir>/decisions.json; in review mode the page can post them.
-`post` creates a pending GitHub review from the accepted items: review comments in
-review mode, thread replies in respond mode.
-`fixes` prints the accepted items as a fix list for the agent (self and respond modes).
+`serve` serves the rendered page on localhost and saves triage decisions (status and
+notes) to <workdir>/decisions.json; in review mode the page can post them.
+`post` creates a pending GitHub review from the accepted findings (review mode only).
+`handoff` prints the triage as agent instructions: items to fix, items to dig into,
+and the ones to leave alone (self and respond modes).
+`replies` prints the drafted thread replies for posting by hand (respond mode).
 `config` prints the effective scrutiny settings.
 `threads` prints a PR's unresolved review threads and review bodies (input for respond mode).
 
@@ -209,12 +211,13 @@ def build(guide: dict, files: list[dict]) -> tuple[dict, list[str], list[str]]:
     by_path = {f["path"]: f for f in files}
     hunk_ids = {h["id"]: f for f in files for h in f["hunks"]}
 
-    for key in ("title", "tldr", "chapters"):
+    if guide.setdefault("mode", "review") not in MODES:
+        errors.append(f"mode must be one of {MODES}")
+    # Only review mode narrates the diff; self and respond guides may skip chapters.
+    for key in ("title", "tldr") + (("chapters",) if guide["mode"] == "review" else ()):
         if not guide.get(key):
             errors.append(f"missing required field: {key}")
     chapters = guide.get("chapters") or []
-    if guide.setdefault("mode", "review") not in MODES:
-        errors.append(f"mode must be one of {MODES}")
     if not isinstance(chapters, list):
         errors.append("chapters must be a list")
         chapters = []
@@ -245,7 +248,7 @@ def build(guide: dict, files: list[dict]) -> tuple[dict, list[str], list[str]]:
         ids = [h["id"] for h in f["hunks"] if h["id"] not in covered]
         if ids or (not f["hunks"] and f["path"] not in covered):
             uncovered[f["path"]] = ids
-    if uncovered:
+    if uncovered and chapters:
         n = sum(max(len(v), 1) for v in uncovered.values())
         warnings.append(f"{n} hunk(s) not in any chapter; added an 'Other changes' chapter: " + ", ".join(uncovered))
         chapters.append({
@@ -439,9 +442,14 @@ def load_config(repo: Path | None) -> dict:
     return cfg
 
 
-def default_status(item: dict, cfg: dict) -> str:
+def default_status(item: dict, cfg: dict, mode: str) -> str:
     """Mirrors defaultStatus() in template.html."""
-    if item["id"] == "summary" or item["severity"] in cfg["autoAccept"]:
+    if item["id"] == "summary":
+        return "accepted"
+    if mode == "respond":
+        # Every reviewer comment needs a decision; scrutiny presets do not apply to them.
+        return "reply" if item.get("assessment") in ("disagree", "question") else "pending"
+    if item["severity"] in cfg["autoAccept"]:
         return "accepted"
     return "skipped" if SEVERITIES.index(item["severity"]) > SEVERITIES.index(cfg["minSeverity"]) else "pending"
 
@@ -478,8 +486,11 @@ def page_config(work: Path) -> dict:
 
 
 def compose_body(f: dict) -> str:
-    """Fallback text for a finding the page never saved a body for."""
-    parts = [f.get("detail", "").strip(), f.get("suggestion", "").strip()]
+    """The generated comment text. Mirrors commentMarkdown() in template.html."""
+    detail = f.get("detail", "").strip()
+    if f.get("severity") == "nit" and detail and not re.match(r"nit\b", detail, re.I):
+        detail = "Nit: " + detail
+    parts = [detail, f.get("suggestion", "").strip()]
     p = f.get("proposal")
     if p:
         parts.append("```\n" + p["code"].rstrip("\n") + "\n```")
@@ -487,46 +498,100 @@ def compose_body(f: dict) -> str:
     return "\n\n".join(x for x in parts if x)
 
 
-def accepted_items(guide: dict, state: dict, cfg: dict) -> list[tuple[dict, str]]:
-    """(item, body) for every accepted item not yet posted; the review summary comes first."""
+def triaged(guide: dict, state: dict, cfg: dict) -> list[tuple[dict, dict, str]]:
+    """(item, decision, status) for the review summary, then every finding."""
     posted = {i for rec in state.get("posted", []) for i in rec["ids"]}
-    items = ([{"id": "summary", "severity": "major", "title": "Review summary", "detail": guide["reviewBody"]}]
-             if guide.get("reviewBody") else []) + (guide.get("findings") or [])
+    items = ([{"id": "summary", "severity": "major", "category": "summary", "title": "Review summary",
+               "detail": guide["reviewBody"]}] if guide.get("reviewBody") else []) + (guide.get("findings") or [])
     out = []
     for it in items:
         d = state["decisions"].get(it["id"], {})
-        if it["id"] in posted or d.get("status", default_status(it, cfg)) != "accepted":
-            continue
-        if d.get("body"):
-            body = d["body"]
-        else:
-            body = f"{it['reply']}" if guide["mode"] == "respond" and it["id"] != "summary" else compose_body(it)
-        out.append((it, body))
+        status = "posted" if it["id"] in posted else d.get("status") or default_status(it, cfg, guide["mode"])
+        out.append((it, d, status))
     return out
 
 
-def fix_text(it: dict, mode: str, body: str) -> str:
-    """What the agent should change. In respond mode the posted text is a reply, so use the fix fields."""
+def posted_text(it: dict, d: dict, mode: str) -> str:
+    """Review: the comment the page showed (saved body), else the generated one. Respond: the
+    user's edited reply, else the current draft, so replies the agent updated after a fix win."""
+    if mode == "respond" and it["id"] != "summary":
+        return d["body"] if d.get("edited") else it["reply"]
+    return d.get("body") or compose_body(it)
+
+
+def fix_text(it: dict, mode: str) -> str:
+    """What the agent should change. Mirrors fixText() in template.html."""
     if mode != "respond" or it["id"] == "summary":
-        return body
+        return compose_body(it)
     quote = "\n".join("> " + s for s in (it.get("quote") or "").strip().splitlines())
     return "\n\n".join(x for x in [quote, compose_body(it)] if x)
 
 
-def cmd_fixes(work: Path) -> int:
+# Handoff sections in order: (status, heading, instruction). Mirrors HANDOFF in template.html.
+HANDOFF = [
+    ("accepted", "Fix", "Fix each item in the working tree following the repo's AGENTS.md and coding standards: "
+     "minimal change, run the tests that cover it, report fixed or declined with the reason."),
+    ("dig", "Dig in", "Do not change code for these. Read the code and its callers, then explain the impact with a "
+     "concrete input and the fix options with their tradeoff. Write that to the item's `dive` field in guide.json, "
+     "re-render, and summarize it in chat."),
+    ("reply", "Reply only", "No code change; the drafted reply stands."),
+    ("skipped", "Skipped", "Leave these alone."),
+    ("pending", "Undecided", "Ask the user before acting on these."),
+]
+RESPOND_FIX = " Then update each item's `reply` in guide.json to match what changed (behavior, test names) and re-render."
+
+
+def item_ref(it: dict) -> str:
+    loc = f" `{it['path']}:{it['line']}`" if it.get("path") and it.get("line") else ""
+    return f"[{it['id']}] {it['title']}{loc}"
+
+
+def cmd_handoff(work: Path) -> int:
     guide, _, state = load_work(work)
-    items = accepted_items(guide, state, page_config(work))
-    if not items:
-        print("No accepted findings.")
+    mode = guide["mode"]
+    if mode == "review":
+        print("ERROR: review guides post comments; use `post`", file=sys.stderr)
+        return 1
+    rows = triaged(guide, state, page_config(work))
+    print(f"# Handoff: {guide['title']}\n\nGuide: {work.resolve() / 'guide.json'}\n")
+    for status, heading, how in HANDOFF:
+        group = [(it, d) for it, d, s in rows if s == status]
+        if not group:
+            continue
+        print(f"## {heading} ({len(group)})\n\n{how}{RESPOND_FIX if status == 'accepted' and mode == 'respond' else ''}\n")
+        for n, (it, d) in enumerate(group, 1):
+            note = (d.get("note") or "").strip()
+            if status not in ("accepted", "dig"):
+                print(f"- {item_ref(it)}" + (f" (note: {note})" if note else ""))
+                continue
+            sev = "root cause" if it["id"] == "summary" else f"{it['severity']} · {it['category']}"
+            print(f"### {n}. {item_ref(it)} ({sev})\n\n{fix_text(it, mode).strip()}\n")
+            if mode == "respond" and status == "accepted" and it["id"] != "summary":
+                print(f"Reply draft:\n\n{posted_text(it, d, mode).strip()}\n")
+            if note:
+                print(f"Note from the user: {note}\n")
+        if status not in ("accepted", "dig"):
+            print()
+    return 0
+
+
+def cmd_replies(work: Path) -> int:
+    guide, _, state = load_work(work)
+    if guide["mode"] != "respond":
+        print("ERROR: replies exist only in respond mode", file=sys.stderr)
+        return 1
+    rows = [(it, d) for it, d, s in triaged(guide, state, page_config(work))
+            if s in ("accepted", "reply") and it["id"] != "summary"]
+    if not rows:
+        print("No items marked to reply.")
         return 0
-    print(f"# Fixes for {guide['title']}\n")
-    print("Fix each item in the working tree following the repo's AGENTS.md and coding standards. "
-          "Keep each change minimal, run the tests that cover it, and report fixed or declined with the reason.\n")
-    for n, (it, body) in enumerate(items, 1):
-        loc = f" `{it['path']}:{it['line']}`" if it.get("path") and it.get("line") else ""
-        sev = "root cause" if it["id"] == "summary" else f"{it['severity']} · {it['category']}"
-        print(f"## {n}. [{it['id']}] {it['title']} ({sev}){loc}\n")
-        print(fix_text(it, guide["mode"], body).strip() + "\n")
+    print(f"# Replies for {guide['title']}\n")
+    for it, d in rows:
+        where = " · ".join(x for x in ["@" + (it.get("author") or "reviewer"),
+                                       f"`{it['path']}:{it['line']}`" if it.get("path") and it.get("line") else "",
+                                       it.get("url", "")] if x)
+        quote = "\n".join("> " + s for s in (it.get("quote") or "").strip().splitlines()[:3])
+        print("\n\n".join(x for x in [f"## [{it['id']}] {it['title']}\n{where}", quote, posted_text(it, d, "respond").strip()] if x) + "\n")
     return 0
 
 
@@ -554,41 +619,6 @@ def record_post(work: Path, review_id: str, url: str, ids: list[str]) -> dict:
     state.setdefault("posted", []).append(record)
     save_decisions(work, state)
     return record
-
-
-ADD_REVIEW = """mutation($pr: ID!, $body: String) {
-  addPullRequestReview(input: {pullRequestId: $pr, body: $body}) { pullRequestReview { id } } }"""
-ADD_REPLY = """mutation($review: ID!, $thread: ID!, $body: String!) {
-  addPullRequestReviewThreadReply(input: {pullRequestReviewId: $review, pullRequestReviewThreadId: $thread, body: $body}) {
-    comment { id } } }"""
-
-
-def post_replies(work: Path, owner: str, repo: str, num: str, items: list[tuple[dict, str]], dry_run: bool) -> dict:
-    """Respond mode: one pending review holding a reply on each accepted thread; replies to
-    review-level feedback (no thread) go in the review body under a quote of what they answer."""
-    threaded, top = [], []
-    for it, body in items:
-        if it.get("thread"):
-            threaded.append((it, body.strip()))
-        else:
-            quote = "\n".join("> " + s for s in (it.get("quote") or "").strip().splitlines()[:6])
-            top.append("\n\n".join(x for x in [quote, body.strip()] if x))
-    review_body = "\n\n---\n\n".join(top)
-    url = f"https://github.com/{owner}/{repo}/pull/{num}"
-    result = {"replies": len(threaded), "inBody": len(top), "url": url}
-    if dry_run:
-        return {**result, "body": review_body, "threads": [{"thread": it["thread"], "body": b} for it, b in threaded]}
-
-    pr_id = json.loads(gh(["api", f"repos/{owner}/{repo}/pulls/{num}"]))["node_id"]
-    review_id = graphql(ADD_REVIEW, {"pr": pr_id, "body": review_body or None})["addPullRequestReview"]["pullRequestReview"]["id"]
-    done = [it["id"] for it, _ in items if not it.get("thread")]
-    try:
-        for it, body in threaded:
-            graphql(ADD_REPLY, {"review": review_id, "thread": it["thread"], "body": body})
-            done.append(it["id"])
-    finally:
-        record = record_post(work, review_id, url, done)  # keep partial progress so nothing posts twice
-    return {**result, "record": record}
 
 
 THREADS = """query($owner: String!, $repo: String!, $num: Int!) {
@@ -624,17 +654,16 @@ def cmd_threads(url: str, include_resolved: bool) -> int:
 def post_review(work: Path, dry_run: bool = False) -> dict:
     """Create one pending review: inline comments for findings on diff lines, the rest in the body."""
     guide, files, state = load_work(work)
-    if guide["mode"] == "self":
-        raise PostError("this guide is a self-review; use `fixes` instead of posting")
+    if guide["mode"] != "review":
+        raise PostError(f"nothing is posted from a {guide['mode']} guide; use `handoff`"
+                        + (" and `replies`" if guide["mode"] == "respond" else ""))
     m = re.match(r"https://github\.com/([^/]+)/([^/]+)/pull/(\d+)", guide.get("url") or "")
     if not m:
         raise PostError("guide.url must be a https://github.com/<owner>/<repo>/pull/<n> URL")
     owner, repo, num = m.groups()
-    items = accepted_items(guide, state, page_config(work))
+    items = [(it, posted_text(it, d, "review")) for it, d, s in triaged(guide, state, page_config(work)) if s == "accepted"]
     if not items:
         raise PostError("nothing accepted to post")
-    if guide["mode"] == "respond":
-        return post_replies(work, owner, repo, num, items, dry_run)
 
     # Line numbers come from pr.diff; refuse if the PR has moved on since the guide was built.
     current = parse_diff(gh(["pr", "diff", num, "-R", f"{owner}/{repo}", "--color=never"]))
@@ -778,8 +807,10 @@ def main() -> int:
     p_p = sub.add_parser("post", help="create a pending GitHub review from accepted findings")
     p_p.add_argument("work", type=Path)
     p_p.add_argument("--dry-run", action="store_true")
-    p_f = sub.add_parser("fixes", help="print accepted findings as a fix list")
+    p_f = sub.add_parser("handoff", help="print the triage as agent instructions")
     p_f.add_argument("work", type=Path)
+    p_y = sub.add_parser("replies", help="print drafted thread replies (respond mode)")
+    p_y.add_argument("work", type=Path)
     p_c = sub.add_parser("config", help="print the effective scrutiny settings")
     p_c.add_argument("--repo", type=Path)
     p_t = sub.add_parser("threads", help="print a PR's review threads and review bodies as JSON")
@@ -795,8 +826,10 @@ def main() -> int:
         return cmd_serve(args.work, args.port, not args.no_open)
     if args.cmd == "post":
         return cmd_post(args.work, args.dry_run)
-    if args.cmd == "fixes":
-        return cmd_fixes(args.work)
+    if args.cmd == "handoff":
+        return cmd_handoff(args.work)
+    if args.cmd == "replies":
+        return cmd_replies(args.work)
     if args.cmd == "config":
         return cmd_config(args.repo)
     if args.cmd == "threads":
