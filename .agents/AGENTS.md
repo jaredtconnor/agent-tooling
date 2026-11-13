@@ -42,6 +42,9 @@ Avoid emojis, filler openers and closers ("Certainly", "I hope this helps"), sal
 
 - For history, branch, and merge questions, investigate and advise. Don't act in Git or the hosting service unless I ask.
 - Ask before every push, even when I asked you to commit or update a PR. Never force-push yourself, `--force-with-lease` included: prepare the branch locally, verify it, and give me the push command.
+- My own remotes are on `git.jcdev.io`. Every other remote is shared and public to my coworkers: whatever lands there shows in their UI and comes down on their next fetch. On a shared remote, push one named ref per command (`git push origin <branch>`, `git push origin <tag>`), and keep bulk ref pushes (`--tags`, `--all`, `--mirror`, wildcard refspecs) out of anything you run or hand me.
+- Keep backups, archives, and checkpoints local, as branches. I sometimes run `git push --tags`, so a local-only tag eventually reaches a shared remote.
+- Delete branches or tags on a shared remote only when I ask, from an explicit list I've reviewed, with a dry run before the real command.
 - Merge release branches with a real merge so commit IDs stay the same on both lines. Don't squash or rebase release history.
 - Commit messages:
 
