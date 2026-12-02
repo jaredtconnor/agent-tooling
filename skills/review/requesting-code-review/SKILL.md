@@ -32,17 +32,36 @@ BASE_SHA=$(git rev-parse HEAD~1)  # or origin/main
 HEAD_SHA=$(git rev-parse HEAD)
 ```
 
-**2. Dispatch code-reviewer subagent:**
+For uncommitted work, review the working tree instead (`git diff HEAD`).
 
-Use Task tool with code-reviewer type, fill template at `code-reviewer.md`
+**2. Dispatch a reviewer subagent with the brief below:**
 
-**Placeholders:**
+| Harness | How |
+| --- | --- |
+| Pi (pi-subagents) | `subagent` tool, agent `reviewer` (read-only, no shell or git). Save the diff first, e.g. `git diff $BASE_SHA $HEAD_SHA > /tmp/review.diff`, and name that file in the brief; reviewer cannot read committed ranges itself. For a risky design or plan rather than a diff, use agent `oracle` instead. |
+| Claude Code | Task tool, `code-reviewer` subagent type (`agents/specialists/code-reviewer.md`); it can run git itself. |
+| No subagent support | Do the review yourself in a fresh pass, reading the diff before your own notes. |
 
-- `{WHAT_WAS_IMPLEMENTED}` - What you just built
-- `{PLAN_OR_REQUIREMENTS}` - What it should do
-- `{BASE_SHA}` - Starting commit
-- `{HEAD_SHA}` - Ending commit
-- `{DESCRIPTION}` - Brief summary
+**Brief:**
+
+```text
+Review this change. Do not edit files.
+
+What was implemented: {WHAT_WAS_IMPLEMENTED}
+Requirements / plan: {PLAN_OR_REQUIREMENTS}
+Range: {BASE_SHA}..{HEAD_SHA} (or uncommitted)  Diff: {DIFF_PATH}
+Summary: {DESCRIPTION}
+
+Check correctness against the requirements, edge cases, tests (present and
+meaningful), regressions in callers, and needless complexity. Verify against
+the code; do not guess.
+
+Report:
+- Strengths: what is solid, with evidence
+- Issues: Critical / Important / Minor, each with file:line, evidence, and the
+  smallest fix
+- Assessment: ready to proceed, or what must change first
+```
 
 **3. Act on feedback:**
 
@@ -99,17 +118,15 @@ You: [Fix progress indicators]
 
 ## Red Flags
 
-**Do nothing wrong:**
+**Never:**
 
-- Skip no review because "it's simple"
-- Ignore no Critical issues
-- Proceed with no unfixed Important issues
-- Argue with no valid technical feedback
+- Skip review because "it's simple"
+- Ignore Critical issues
+- Proceed with unfixed Important issues
+- Argue with valid technical feedback
 
 **If reviewer wrong:**
 
 - Push back with technical reasoning
 - Show code/tests that prove it works
 - Request clarification
-
-See template at: requesting-code-review/code-reviewer.md
