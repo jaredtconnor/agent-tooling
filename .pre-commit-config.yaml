@@ -1,0 +1,50 @@
+# Formatting and hygiene on commit, applied to the files each commit touches.
+# Install once per clone: `pre-commit install`. Format everything:
+# `pre-commit run --all-files`. Bump hook versions: `pre-commit autoupdate`.
+
+# Use the mise-managed Node for prettier; pre-commit's nodeenv download breaks
+# on prerelease Node versions.
+default_language_version:
+  node: system
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: trailing-whitespace
+        args: [--markdown-linebreak-ext=md]
+      - id: end-of-file-fixer
+      - id: mixed-line-ending
+        args: [--fix=lf]
+      - id: check-yaml
+      - id: check-json
+      - id: check-toml
+      - id: check-merge-conflict
+      - id: check-added-large-files
+
+  # Python formatting only (settings in pyproject.toml). ruff's linter is left
+  # out: it reports ~170 unfixable findings in the existing scripts.
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.6
+    hooks:
+      - id: ruff-format
+
+  # Shell: 2-space indent and indented case bodies, matching the existing scripts.
+  - repo: https://github.com/scop/pre-commit-shfmt
+    rev: v3.15.0-1
+    hooks:
+      - id: shfmt
+        args: [-w, -i, '2', -ci]
+
+  # JSON, YAML, Markdown.
+  - repo: https://github.com/rbubley/mirrors-prettier
+    rev: v3.10.1
+    hooks:
+      - id: prettier
+        types_or: [json, yaml, markdown]
+
+  # This repo is public; block committed secrets (rules in .gitleaks.toml).
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.0
+    hooks:
+      - id: gitleaks
